@@ -1,3 +1,4 @@
+import random
 import time
 import streamlit as st
 
@@ -5,7 +6,8 @@ st.set_page_config(page_title="BioPass", page_icon="🔴", layout="centered")
 
 RED = "#E30613"
 DARK = "#A8000D"
-FARE = 20.0  # tek geçiş ücreti (TL)
+FARE = 20.0          # tek geçiş ücreti (TL)
+PASSWORD = "1234"    # demo şifresi
 
 CSS = """
 <style>
@@ -29,6 +31,10 @@ CSS = """
 .slide .sub {font-size: 16px;}
 .fpicon {font-size: 90px; text-align: center;}
 .center {text-align: center;}
+.qrbox {display: flex; justify-content: center; margin: 10px 0;}
+.qrbox svg {border: 3px solid RED; border-radius: 16px; padding: 4px; background: white;}
+.hero {text-align: center; padding: 30px 0 10px 0;}
+.hero .lock {font-size: 64px;}
 .gate-ok {background: #e8f7ee; color: #146c2e; border-radius: 16px; padding: 24px;
     text-align: center; font-size: 20px; font-weight: 700;}
 .gate-no {background: #fdeaea; color: RED; border-radius: 16px; padding: 24px;
@@ -43,21 +49,135 @@ if "cards" not in st.session_state:
         {"name": "Öğrenci Kartım", "no": "5312 •••• •••• 4821", "balance": 120.0, "fp": False},
         {"name": "Tam Kart", "no": "5312 •••• •••• 9007", "balance": 45.5, "fp": False},
     ]
-if "topup_stage" not in st.session_state:
-    st.session_state.topup_stage = "amount"   # amount -> scan -> done
-if "slide" not in st.session_state:
-    st.session_state.slide = 0
-if "trips" not in st.session_state:
-    st.session_state.trips = []
-if "gate_result" not in st.session_state:
-    st.session_state.gate_result = None
+defaults = {
+    "mode": "login",          # login | qr | app
+    "topup_stage": "amount",  # amount -> scan -> done
+    "slide": 0,
+    "trips": [],
+    "gate_result": None,
+    "qr_seed": 1,
+    "qr_result": None,
+}
+for k, v in defaults.items():
+    if k not in st.session_state:
+        st.session_state[k] = v
 
 
 def get_card(name):
     return next(c for c in st.session_state.cards if c["name"] == name)
 
 
+def fake_qr_svg(seed, n=25, px=8):
+    """Gerçek QR değil, sunum için QR görünümlü şekil üretir."""
+    rnd = random.Random(seed)
+    grid = [[rnd.random() < 0.5 for _ in range(n)] for _ in range(n)]
+
+    def finder(r0, c0):
+        for r in range(-1, 8):
+            for c in range(-1, 8):
+                rr, cc = r0 + r, c0 + c
+                if 0 <= rr < n and 0 <= cc < n:
+                    on = (0 <= r <= 6 and 0 <= c <= 6 and
+                          (r in (0, 6) or c in (0, 6) or (2 <= r <= 4 and 2 <= c <= 4)))
+                    grid[rr][cc] = on
+
+    finder(0, 0)
+    finder(0, n - 7)
+    finder(n - 7, 0)
+    size = n * px
+    rects = "".join(
+        f'<rect x="{c * px}" y="{r * px}" width="{px}" height="{px}"/>'
+        for r in range(n) for c in range(n) if grid[r][c]
+    )
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" '
+            f'viewBox="-8 -8 {size + 16} {size + 16}"><g fill="#111">{rects}</g></svg>')
+
+
+def qr_payment(card, key):
+    """QR ile ödeme (şifresiz kullanılabilir). Kartın parmak izi gerekmez."""
+    st.markdown(
+        f"<div class='center'><b>{card['name']}</b><br>"
+        f"Bakiye: ₺{card['balance']:.2f}</div>",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        f"<div class='qrbox'>{fake_qr_svg(st.session_state.qr_seed)}</div>",
+        unsafe_allow_html=True,
+    )
+    st.caption(f"Ödenecek tutar: ₺{FARE:.2f} · Kodu turnikeye / POS'a okut")
+
+    if st.button("✅ Okutuldu (simülasyon)", key=f"qrpay_{key}"):
+        if card["balance"] < FARE:
+            st.session_state.qr_result = ("no", "Yetersiz bakiye")
+        else:
+            card["balance"] -= FARE
+            st.session_state.trips.insert(
+                0, {"İstasyon": "QR ile ödeme", "Kart": card["name"],
+                    "Ücret": f"₺{FARE:.2f}", "Saat": time.strftime("%H:%M:%S")}
+            )
+            st.session_state.qr_seed += 1
+            st.session_state.qr_result = (
+                "ok", f"Ödeme başarılı ✅<br><small>Kalan bakiye: ₺{card['balance']:.2f}</small>"
+            )
+        st.rerun()
+    if st.button("🔄 Kodu yenile", key=f"qrnew_{key}"):
+        st.session_state.qr_seed += 1
+        st.session_state.qr_result = None
+        st.rerun()
+
+    res = st.session_state.qr_result
+    if res:
+        st.markdown(f"<div class='gate-{res[0]}'>{res[1]}</div>", unsafe_allow_html=True)
+
+
 st.markdown('<div class="logo">Bio<span>Pass</span></div>', unsafe_allow_html=True)
+
+# =====================================================
+# GİRİŞ EKRANI (şifre) + şifresiz QR ödeme
+# =====================================================
+if st.session_state.mode == "login":
+    st.markdown(
+        "<div class='hero'><div class='lock'>🔐</div><h3>Hoş geldin</h3>"
+        "<p>Devam etmek için şifreni gir</p></div>",
+        unsafe_allow_html=True,
+    )
+    pw = st.text_input("Şifre", type="password", label_visibility="collapsed",
+                       placeholder="Şifre")
+    st.caption("Demo şifre: 1234")
+    if st.button("Giriş yap"):
+        if pw == PASSWORD:
+            st.session_state.mode = "app"
+            st.rerun()
+        else:
+            st.error("Şifre yanlış")
+    st.markdown("<div class='center'>veya</div>", unsafe_allow_html=True)
+    if st.button("📱 Şifresiz QR ile öde"):
+        st.session_state.mode = "qr"
+        st.session_state.qr_result = None
+        st.rerun()
+    st.stop()
+
+if st.session_state.mode == "qr":
+    st.markdown(
+        "<div class='center'><b>Hızlı QR ödeme</b><br>"
+        "<small>Şifresiz modda sadece QR ile ödeme yapılabilir</small></div>",
+        unsafe_allow_html=True,
+    )
+    qr_payment(st.session_state.cards[0], "quick")
+    st.write("")
+    if st.button("← Şifre ekranına dön"):
+        st.session_state.mode = "login"
+        st.rerun()
+    st.stop()
+
+# =====================================================
+# UYGULAMA (şifre girildikten sonra)
+# =====================================================
+if st.button("🔒 Çıkış yap"):
+    st.session_state.mode = "login"
+    st.session_state.gate_result = None
+    st.session_state.qr_result = None
+    st.rerun()
 
 tab_cards, tab_topup, tab_gate, tab_wrapped = st.tabs(
     ["💳 Kartlar", "➕ Yükle", "🚇 Geçiş", "✨ Özet"]
@@ -163,6 +283,10 @@ with tab_gate:
     res = st.session_state.gate_result
     if res:
         st.markdown(f"<div class='gate-{res[0]}'>{res[1]}</div>", unsafe_allow_html=True)
+
+    st.divider()
+    st.markdown("**veya QR ile öde**")
+    qr_payment(get_card(gate_card), "app")
 
     if st.session_state.trips:
         st.markdown("**Son geçişler**")
